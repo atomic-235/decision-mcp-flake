@@ -62,6 +62,7 @@ decision-mcp \
 | `--key-env NAME=VAR` | Env var holding the bearer key for provider `NAME` (repeatable) |
 | `--default-model PROVIDER/MODEL` | Used when a tool call omits `model` |
 | `--playwright COMMAND` | Legacy Playwright MCP command (default `playwright-mcp`) |
+| `--context-tokens TOKENS` | Context budget for browse state + questions (default 32000, min 2000) |
 
 Example models:
 

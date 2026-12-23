@@ -3,7 +3,6 @@
 use std::cmp::Reverse;
 
 const MAX_CANDIDATES: usize = 80;
-const MAX_PAGE_CHARS: usize = 8_000;
 
 /// ARIA roles a browser agent can usefully act on.
 const INTERACTIVE_ROLES: &[&str] = &[
@@ -170,6 +169,51 @@ fn strip_quoted(line: &str) -> String {
     outside
 }
 
+/// Compact an accessibility snapshot into readable page text: drop raw URL
+/// lines, YAML fences, protocol markers, and bracket attributes (refs, boxes,
+/// cursor, levels) that are already represented by the candidate list.
+pub fn compact_text(text: &str) -> String {
+    let mut lines = Vec::new();
+    for raw in text.lines() {
+        let line = raw.trim();
+        if line.is_empty()
+            || line.starts_with("```")
+            || line.starts_with("### ")
+            || line.starts_with("- Page URL:")
+            || line.starts_with("- Page Title:")
+            || line.starts_with("- /url:")
+            || line.starts_with("/url:")
+        {
+            continue;
+        }
+        let cleaned = strip_brackets(line);
+        let cleaned = cleaned.trim().trim_start_matches('-').trim();
+        if cleaned.is_empty() {
+            continue;
+        }
+        let bare = cleaned.trim_end_matches(':').trim();
+        if matches!(bare, "generic" | "none" | "presentation" | "group") {
+            continue;
+        }
+        lines.push(cleaned.to_owned());
+    }
+    lines.join("\n")
+}
+
+fn strip_brackets(line: &str) -> String {
+    let mut out = String::with_capacity(line.len());
+    let mut depth = 0_usize;
+    for ch in line.chars() {
+        match ch {
+            '[' => depth += 1,
+            ']' => depth = depth.saturating_sub(1),
+            _ if depth == 0 => out.push(ch),
+            _ => {}
+        }
+    }
+    out
+}
+
 pub fn truncate(text: &str, max_chars: usize) -> String {
     if text.chars().count() <= max_chars {
         return text.to_owned();
@@ -179,8 +223,8 @@ pub fn truncate(text: &str, max_chars: usize) -> String {
     truncated
 }
 
-pub fn page_state_text(text: &str) -> String {
-    truncate(text, MAX_PAGE_CHARS)
+pub fn page_state_text(text: &str, max_chars: usize) -> String {
+    truncate(&compact_text(text), max_chars)
 }
 
 pub fn is_text_input(role: &str) -> bool {

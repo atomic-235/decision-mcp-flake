@@ -17,6 +17,8 @@ const MAX_STEPS_LIMIT: u64 = 30;
 const DEFAULT_MAX_SECONDS: u64 = 120;
 const MAX_SECONDS_LIMIT: u64 = 3600;
 const DEFAULT_MAX_CHARS: usize = 16_000;
+const CHARS_PER_TOKEN: u64 = 3;
+const STATE_SAFETY_TOKENS: u64 = 256;
 const MAX_OPTIONS: usize = 240;
 const GOAL_THRESHOLD: f64 = 0.85;
 const STUCK_THRESHOLD: f64 = 0.85;
@@ -132,6 +134,7 @@ pub async fn run(
     client: &DecisionClient,
     browser: &Mutex<Option<PlaywrightSession>>,
     playwright: &str,
+    context_tokens: u64,
     args: BrowseArgs,
 ) -> Result<BrowseOutput> {
     let mut guard = browser.lock().await;
@@ -142,7 +145,7 @@ pub async fn run(
         .as_ref()
         .map(PlaywrightSession::peer)
         .context("Playwright session unavailable")?;
-    let result = run_inner(client, peer, &args).await;
+    let result = run_inner(client, peer, context_tokens, &args).await;
     if matches!(result, Err(BrowseError::Browser(_))) {
         // Drop the dead child so the next browse call respawns it.
         *guard = None;
@@ -153,6 +156,7 @@ pub async fn run(
 async fn run_inner(
     client: &DecisionClient,
     peer: &rmcp::Peer<rmcp::RoleClient>,
+    context_tokens: u64,
     args: &BrowseArgs,
 ) -> std::result::Result<BrowseOutput, BrowseError> {
     let task = args.task.trim();
@@ -197,8 +201,8 @@ async fn run_inner(
         }
         let mut snap = parse(&page);
         snap.rank_for(task);
-        let state = build_state(task, &snap);
         let questions = build_questions(task, &snap, &args.texts);
+        let state = build_state(task, &snap, context_tokens, &questions);
         let decision = client
             .decide(&spec, state, questions)
             .await
@@ -305,12 +309,17 @@ async fn execute_action(
     }
 }
 
-fn build_state(task: &str, snapshot: &Snapshot) -> BrowseState {
-    BrowseState {
+fn build_state(
+    task: &str,
+    snapshot: &Snapshot,
+    context_tokens: u64,
+    questions: &BTreeMap<String, Question>,
+) -> BrowseState {
+    let mut state = BrowseState {
         task: task.to_owned(),
         url: snapshot.url.clone(),
         title: snapshot.title.clone(),
-        page_text: page_state_text(&snapshot.text),
+        page_text: String::new(),
         candidates: snapshot
             .candidates
             .iter()
@@ -321,7 +330,19 @@ fn build_state(task: &str, snapshot: &Snapshot) -> BrowseState {
                 description: candidate.description(),
             })
             .collect(),
-    }
+    };
+    let state_chars = serde_json::to_string(&state).map_or(0, |text| text.chars().count());
+    let question_chars = serde_json::to_string(questions).map_or(0, |text| text.chars().count());
+    let overhead_tokens = u64::try_from(state_chars.saturating_add(question_chars))
+        .unwrap_or(u64::MAX)
+        .div_ceil(CHARS_PER_TOKEN);
+    let available_tokens = context_tokens
+        .saturating_sub(overhead_tokens)
+        .saturating_sub(STATE_SAFETY_TOKENS);
+    let page_chars =
+        usize::try_from(available_tokens.saturating_mul(CHARS_PER_TOKEN)).unwrap_or(usize::MAX);
+    state.page_text = page_state_text(&snapshot.text, page_chars);
+    state
 }
 
 fn parse_action(raw: &str) -> Result<Action> {

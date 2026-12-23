@@ -32,7 +32,7 @@ const FAKE_BROWSER: &str = r#"#!/bin/sh
 set -eu
 log="${FAKE_BROWSER_LOG:?}"
 state_file="${FAKE_BROWSER_STATE_FILE:?}"
-printf 'home\n' > "$state_file"
+printf '%s\n' "${FAKE_BROWSER_INITIAL_STATE:-home}" > "$state_file"
 
 if [ -n "${FAKE_BROWSER_PID:-}" ]; then
   echo $$ > "$FAKE_BROWSER_PID"
@@ -40,7 +40,15 @@ fi
 
 snapshot() {
   state="$(cat "$state_file")"
-  if [ "$state" = "welcome" ]; then
+  if [ "$state" = "huge" ]; then
+    printf '### Page\n- Page URL: http://example.test/hotels\n- Page Title: Hotels\n\n### Snapshot\n```yaml\n'
+    i=0
+    while [ "$i" -lt 200 ]; do
+      printf -- '- link "Header link %s" [ref=h%s] [cursor=pointer]:\n    - /url: https://example.test/tracking/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/%s\n' "$i" "$i" "$i"
+      i=$((i + 1))
+    done
+    printf -- '- paragraph: Hotel results for Dubai: Palm Oasis at $189 per night is the cheapest.\n```\n'
+  elif [ "$state" = "welcome" ]; then
     printf '### Page\n- Page URL: http://example.test/welcome\n- Page Title: Welcome\n\n### Snapshot\n```yaml\n- heading "Welcome" [level=1]\n```\n'
   else
     printf '### Page\n- Page URL: http://example.test/\n- Page Title: Home\n\n### Snapshot\n```yaml\n- heading "Shop [ref=zz] home" [level=1]\n- generic [ref=e0]:\n  - button "Sign in" [ref=e1]\n  - textbox "Email" [ref=e2]\n```\n'
@@ -993,5 +1001,72 @@ fn browse_records_failed_action_and_continues() {
     let browser_log = fs::read_to_string(&log).expect("browser log");
     assert!(browser_log.contains("browser_type"), "log: {browser_log}");
     assert_eq!(mock.requests().len(), 2);
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn browse_state_compacts_and_keeps_deep_page_content() {
+    let root = temp_dir("browse-huge");
+    let script = root.join("fake-browser.sh");
+    let log = root.join("browser.log");
+    let state = root.join("browser.state");
+    fs::write(&script, FAKE_BROWSER).expect("write fake browser");
+
+    let mock = MockHttp::start(Arc::new(|request| {
+        let rendered = request.body["state"].to_string();
+        assert!(
+            rendered.contains("Palm Oasis"),
+            "state must include content beyond the old 8k prefix ({} chars)",
+            rendered.len()
+        );
+        assert!(
+            !rendered.contains("/url:"),
+            "compacted page text must drop raw /url lines"
+        );
+        json!({
+            "model": "jev-latest",
+            "answers": {
+                "action": {
+                    "type": "choice",
+                    "choice": "done",
+                    "probabilities": {"done": 1.0},
+                    "confidence": 0.95
+                },
+                "goal": {"type": "noul", "noul": 0.96},
+                "stuck": {"type": "noul", "noul": 0.01}
+            },
+            "usage": {"input_tokens": 10, "output_tokens": 0}
+        })
+    }));
+
+    let args = vec![
+        "--provider".to_owned(),
+        format!("venice={}/api/v1/decisions", mock.url),
+        "--key-env".to_owned(),
+        "venice=VENICE_API_KEY".to_owned(),
+        "--playwright".to_owned(),
+        format!("sh {}", script.display()),
+    ];
+    let mut server = Server::start(
+        &args,
+        &[
+            ("VENICE_API_KEY", "venice-secret".to_owned()),
+            ("FAKE_BROWSER_LOG", log.display().to_string()),
+            ("FAKE_BROWSER_STATE_FILE", state.display().to_string()),
+            ("FAKE_BROWSER_INITIAL_STATE", "huge".to_owned()),
+        ],
+    );
+
+    let result = server.call_tool(
+        "browse",
+        json!({
+            "model": "venice/jev-latest",
+            "task": "Find the cheapest hotel in Dubai and stop on the results page",
+            "max_steps": 2
+        }),
+    );
+    let payload = tool_payload(&result);
+    assert_eq!(payload["status"], json!("done"), "payload: {payload}");
+    assert_eq!(payload["ok"], json!(true));
     let _ = fs::remove_dir_all(&root);
 }

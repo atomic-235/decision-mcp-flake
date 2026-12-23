@@ -51,6 +51,13 @@ struct Cli {
         default_value = "playwright-mcp"
     )]
     playwright: String,
+    /// Decision model context window in tokens used to size the page state
+    #[arg(
+        long = "context-tokens",
+        value_name = "TOKENS",
+        default_value_t = 32_000
+    )]
+    context_tokens: u64,
 }
 
 impl Cli {
@@ -102,6 +109,7 @@ struct DecisionServer {
     client: DecisionClient,
     browser: Arc<Mutex<Option<browser::PlaywrightSession>>>,
     playwright: String,
+    context_tokens: u64,
     tool_router: ToolRouter<Self>,
 }
 
@@ -167,6 +175,7 @@ impl DecisionServer {
             client: DecisionClient::new(providers, default_model)?,
             browser: Arc::new(Mutex::new(None)),
             playwright: cli.playwright.clone(),
+            context_tokens: cli.context_tokens.max(2_000),
             tool_router: Self::tool_router(),
         })
     }
@@ -233,10 +242,16 @@ impl DecisionServer {
         &self,
         Parameters(args): Parameters<BrowseArgs>,
     ) -> Result<Json<BrowseOutput>, String> {
-        browse::run(&self.client, &self.browser, &self.playwright, args)
-            .await
-            .map(Json)
-            .map_err(|error| tool_error(&error))
+        browse::run(
+            &self.client,
+            &self.browser,
+            &self.playwright,
+            self.context_tokens,
+            args,
+        )
+        .await
+        .map(Json)
+        .map_err(|error| tool_error(&error))
     }
 }
 
