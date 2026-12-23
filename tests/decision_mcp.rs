@@ -978,6 +978,7 @@ fn browse_records_failed_action_and_continues() {
     let payload = tool_payload(&result);
     assert_eq!(payload["status"], json!("done"), "payload: {payload}");
     assert_eq!(payload["ok"], json!(true));
+    assert_eq!(payload["goal_confirmed"], json!(true));
     let steps = payload["steps"].as_array().expect("steps array");
     assert_eq!(steps.len(), 2, "failed action should continue: {steps:?}");
     assert_eq!(steps[0]["action"], json!("type_d2_0"));
@@ -1057,5 +1058,69 @@ fn browse_state_compacts_and_keeps_deep_page_content() {
     let payload = tool_payload(&result);
     assert_eq!(payload["status"], json!("done"), "payload: {payload}");
     assert_eq!(payload["ok"], json!(true));
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn done_with_moderate_goal_is_ok_but_not_goal_confirmed() {
+    let root = temp_dir("browse-moderate-goal");
+    let script = root.join("fake-browser.sh");
+    let log = root.join("browser.log");
+    let state = root.join("browser.state");
+    fs::write(&script, FAKE_BROWSER).expect("write fake browser");
+
+    let mock = MockHttp::start(Arc::new(|request| {
+        let goal_instructions = request.body["questions"]["goal"]["instructions"]
+            .as_str()
+            .unwrap_or_default();
+        assert!(
+            goal_instructions.contains("visible in page_text"),
+            "goal question must require the answer to be visible: {goal_instructions}"
+        );
+        json!({
+            "model": "jev-latest",
+            "answers": {
+                "action": {
+                    "type": "choice",
+                    "choice": "done",
+                    "probabilities": {"done": 1.0},
+                    "confidence": 0.8
+                },
+                "goal": {"type": "noul", "noul": 0.78},
+                "stuck": {"type": "noul", "noul": 0.1}
+            },
+            "usage": {"input_tokens": 10, "output_tokens": 0}
+        })
+    }));
+
+    let args = vec![
+        "--provider".to_owned(),
+        format!("venice={}/api/v1/decisions", mock.url),
+        "--key-env".to_owned(),
+        "venice=VENICE_API_KEY".to_owned(),
+        "--playwright".to_owned(),
+        format!("sh {}", script.display()),
+    ];
+    let mut server = Server::start(
+        &args,
+        &[
+            ("VENICE_API_KEY", "venice-secret".to_owned()),
+            ("FAKE_BROWSER_LOG", log.display().to_string()),
+            ("FAKE_BROWSER_STATE_FILE", state.display().to_string()),
+        ],
+    );
+
+    let result = server.call_tool(
+        "browse",
+        json!({
+            "model": "venice/jev-latest",
+            "task": "Report the cheapest hotel shown in the results",
+            "max_steps": 2
+        }),
+    );
+    let payload = tool_payload(&result);
+    assert_eq!(payload["status"], json!("done"), "payload: {payload}");
+    assert_eq!(payload["ok"], json!(true));
+    assert_eq!(payload["goal_confirmed"], json!(false));
     let _ = fs::remove_dir_all(&root);
 }

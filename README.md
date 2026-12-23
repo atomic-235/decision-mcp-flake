@@ -32,12 +32,13 @@ interactive elements (in-viewport content first) with stable `data-dm-ref`
 selectors, capped at 80 candidates and sized to `--context-tokens`.
 
 - `action` (choice): `click_<ref>`, `type_<ref>_<index>`, `back`, or `done`
-- `goal` (noul): task fully achieved?
-- `stuck` (noul): unable to make progress?
+- `goal` (noul): every requested value or outcome is visible in `page_text`
 
 It stops on `done`, confidence thresholds (goal/stuck ≥ 0.85), step cap, or
-time budget. Literal strings the model may type (search queries, logins) are
-passed in `texts` because decision models cannot generate text.
+time budget. `ok` reports whether the run reached `done` or `goal_achieved`;
+`goal_confirmed` is the separate goal-watcher agreement flag
+(`goal_reached ≥ 0.85`). Literal strings the model may type (search queries,
+logins) are passed in `texts` because decision models cannot generate text.
 
 ## Install
 

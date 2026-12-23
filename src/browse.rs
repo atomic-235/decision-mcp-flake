@@ -57,6 +57,7 @@ pub enum BrowseStatus {
 pub struct BrowseOutput {
     pub status: BrowseStatus,
     pub ok: bool,
+    pub goal_confirmed: bool,
     pub model: String,
     pub steps: Vec<BrowseStep>,
     pub final_url: Option<String>,
@@ -252,11 +253,12 @@ async fn run_inner(
         }
     }
 
-    let ok = matches!(status, BrowseStatus::Done | BrowseStatus::GoalAchieved)
-        && last_goal >= GOAL_THRESHOLD;
+    let ok = matches!(status, BrowseStatus::Done | BrowseStatus::GoalAchieved);
+    let goal_confirmed = last_goal >= GOAL_THRESHOLD;
     Ok(BrowseOutput {
         status,
         ok,
+        goal_confirmed,
         model: spec.qualified(),
         steps,
         final_url: snapshot.url.clone(),
@@ -482,11 +484,13 @@ fn build_questions(
             "goal".to_owned(),
             Question::Noul {
                 instructions: format!(
-                    "Is the task fully achieved by the current page? Task: {task}"
+                    "Is the task fully achieved by the current page? Only answer true if every requested value or outcome is actually visible in page_text, not merely if the right page is open. Task: {task}"
                 ),
                 criteria: Some(NoulCriteria {
-                    r#true: Some("The goal is fully achieved".to_owned()),
-                    r#false: Some("The goal is not fully achieved yet".to_owned()),
+                    r#true: Some("Every requested value or outcome is visible in page_text".to_owned()),
+                    r#false: Some(
+                        "A requested value or outcome is missing from page_text".to_owned(),
+                    ),
                 }),
             },
         ),
