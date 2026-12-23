@@ -1,4 +1,6 @@
 {
   "version": "0.1.0",
-  "assets": {}
+  "assets": {
+    "x86_64-linux": "sha256-bR0yGPawwvbtJ87yCLRtnyksX2Ywue1uqtotvZ5JDZs="
+  }
 }
