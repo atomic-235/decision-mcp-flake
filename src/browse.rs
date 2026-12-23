@@ -1,9 +1,9 @@
 //! Playwright browsing loop driven by a decision model.
 
-use crate::browser::{PlaywrightSession, back, click, navigate, snapshot, type_text};
+use crate::browser::{PlaywrightSession, back, click, extract, navigate, scroll, type_text};
 use crate::client::DecisionClient;
 use crate::model::{Answer, NoulCriteria, Question};
-use crate::snapshot::{Snapshot, is_text_input, page_state_text, parse, truncate};
+use crate::snapshot::{Snapshot, is_text_input, truncate};
 use anyhow::{Context, Result, bail};
 use rmcp::schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -24,6 +24,7 @@ const GOAL_THRESHOLD: f64 = 0.85;
 const STUCK_THRESHOLD: f64 = 0.85;
 
 #[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct BrowseArgs {
     /// Concrete, verifiable goal for the browser.
     pub task: String,
@@ -108,6 +109,7 @@ enum Action {
         submit: bool,
     },
     Back,
+    Scroll,
     Done,
 }
 
@@ -183,7 +185,7 @@ async fn run_inner(
     if let Some(url) = start_url {
         navigate(peer, url).await.map_err(BrowseError::Browser)?;
     }
-    let mut page = snapshot(peer).await.map_err(BrowseError::Browser)?;
+    let mut snapshot = extract(peer).await.map_err(BrowseError::Browser)?;
 
     let mut status = BrowseStatus::MaxSteps;
     let mut steps = Vec::new();
@@ -199,7 +201,7 @@ async fn run_inner(
             status = BrowseStatus::Timeout;
             break;
         }
-        let mut snap = parse(&page);
+        let mut snap = snapshot.clone();
         snap.rank_for(task);
         let questions = build_questions(task, &snap, &args.texts);
         let state = build_state(task, &snap, context_tokens, &questions);
@@ -230,7 +232,7 @@ async fn run_inner(
 
         let outcome = if stop_status.is_none() {
             let outcome = execute_action(peer, &snap, &args.texts, &action).await;
-            page = snapshot(peer).await.map_err(BrowseError::Browser)?;
+            snapshot = extract(peer).await.map_err(BrowseError::Browser)?;
             outcome
         } else {
             String::from("ok")
@@ -250,7 +252,6 @@ async fn run_inner(
         }
     }
 
-    let final_snapshot = parse(&page);
     let ok = matches!(status, BrowseStatus::Done | BrowseStatus::GoalAchieved)
         && last_goal >= GOAL_THRESHOLD;
     Ok(BrowseOutput {
@@ -258,11 +259,30 @@ async fn run_inner(
         ok,
         model: spec.qualified(),
         steps,
-        final_url: final_snapshot.url,
-        title: final_snapshot.title,
-        page: truncate(&page, max_chars),
+        final_url: snapshot.url.clone(),
+        title: snapshot.title.clone(),
+        page: truncate(&format_page(&snapshot), max_chars),
         usage,
     })
+}
+
+fn format_page(snapshot: &Snapshot) -> String {
+    let mut out = String::new();
+    if let Some(url) = &snapshot.url {
+        out.push_str("URL: ");
+        out.push_str(url);
+        out.push('\n');
+    }
+    if let Some(title) = &snapshot.title {
+        out.push_str("Title: ");
+        out.push_str(title);
+        out.push('\n');
+    }
+    if !out.is_empty() {
+        out.push('\n');
+    }
+    out.push_str(&snapshot.text);
+    out
 }
 
 async fn execute_action(
@@ -301,10 +321,11 @@ async fn execute_action(
             }
         }
         Action::Back => back(peer).await,
-        Action::Done => Ok(String::new()),
+        Action::Scroll => scroll(peer).await,
+        Action::Done => Ok(()),
     };
     match result {
-        Ok(_) => String::from("ok"),
+        Ok(()) => String::from("ok"),
         Err(error) => format!("error: {error:#}"),
     }
 }
@@ -341,7 +362,7 @@ fn build_state(
         .saturating_sub(STATE_SAFETY_TOKENS);
     let page_chars =
         usize::try_from(available_tokens.saturating_mul(CHARS_PER_TOKEN)).unwrap_or(usize::MAX);
-    state.page_text = page_state_text(&snapshot.text, page_chars);
+    state.page_text = truncate(&snapshot.text, page_chars);
     state
 }
 
@@ -351,6 +372,9 @@ fn parse_action(raw: &str) -> Result<Action> {
     }
     if raw == "back" {
         return Ok(Action::Back);
+    }
+    if raw == "scroll" {
+        return Ok(Action::Scroll);
     }
     if let Some(reference) = raw.strip_prefix("click_") {
         if reference.is_empty() {
@@ -407,7 +431,7 @@ fn build_questions(
 ) -> BTreeMap<String, Question> {
     let mut options: Vec<(String, Option<String>)> = Vec::new();
     for candidate in &snapshot.candidates {
-        if options.len() + 2 >= MAX_OPTIONS {
+        if options.len() + 3 >= MAX_OPTIONS {
             break;
         }
         options.push((
@@ -416,7 +440,7 @@ fn build_questions(
         ));
         if is_text_input(&candidate.role) {
             for (index, text) in texts.iter().enumerate() {
-                if options.len() + 4 >= MAX_OPTIONS {
+                if options.len() + 5 >= MAX_OPTIONS {
                     break;
                 }
                 let description = format!("Type {text:?} into {}", candidate.description());
@@ -431,6 +455,10 @@ fn build_questions(
             }
         }
     }
+    options.push((
+        "scroll".to_owned(),
+        Some("Scroll down to see more of the page".to_owned()),
+    ));
     options.push((
         "back".to_owned(),
         Some("Go back to the previous page".to_owned()),

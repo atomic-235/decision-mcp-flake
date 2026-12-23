@@ -1,5 +1,6 @@
 //! Legacy stdio MCP client for the Playwright MCP child process.
 
+use crate::snapshot::Snapshot;
 use anyhow::{Context, Result, bail};
 use rmcp::model::{
     CallToolRequestParams, ClientCapabilities, ClientConfig, ContentBlock, Implementation,
@@ -13,6 +14,10 @@ use serde_json::Value;
 use std::time::Duration;
 
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(30);
+
+// In-page DOM extractor: URL, title, viewport/modal text, ranked interactive
+// elements tagged with stable `data-dm-ref` attributes.
+const EXTRACT_SCRIPT: &str = include_str!("extract.js");
 
 pub struct PlaywrightSession {
     _service: RunningService<RoleClient, ClientConfig>,
@@ -57,6 +62,11 @@ impl PlaywrightSession {
 #[derive(Debug, Serialize)]
 struct NavigateArgs {
     url: String,
+}
+
+#[derive(Debug, Serialize)]
+struct EvaluateArgs {
+    function: String,
 }
 
 #[derive(Debug, Serialize)]
@@ -105,7 +115,11 @@ async fn call_tool<T: Serialize>(
     Ok(text)
 }
 
-pub async fn navigate(peer: &Peer<RoleClient>, url: &str) -> Result<String> {
+fn ref_selector(reference: &str) -> String {
+    format!("[data-dm-ref=\"{reference}\"]")
+}
+
+pub async fn navigate(peer: &Peer<RoleClient>, url: &str) -> Result<()> {
     call_tool(
         peer,
         "browser_navigate",
@@ -114,44 +128,71 @@ pub async fn navigate(peer: &Peer<RoleClient>, url: &str) -> Result<String> {
         },
     )
     .await
+    .map(|_| ())
 }
 
-pub async fn snapshot(peer: &Peer<RoleClient>) -> Result<String> {
-    call_tool(peer, "browser_snapshot", &EmptyArgs {}).await
+pub async fn extract(peer: &Peer<RoleClient>) -> Result<Snapshot> {
+    let text = call_tool(
+        peer,
+        "browser_evaluate",
+        &EvaluateArgs {
+            function: EXTRACT_SCRIPT.to_owned(),
+        },
+    )
+    .await?;
+    Snapshot::from_dom_json(&text)
 }
 
-pub async fn click(peer: &Peer<RoleClient>, target: &str, element: String) -> Result<String> {
+pub async fn click(peer: &Peer<RoleClient>, reference: &str, element: String) -> Result<()> {
     call_tool(
         peer,
         "browser_click",
         &ClickArgs {
-            target: target.to_owned(),
+            target: ref_selector(reference),
             element,
         },
     )
     .await
+    .map(|_| ())
 }
 
 pub async fn type_text(
     peer: &Peer<RoleClient>,
-    target: &str,
+    reference: &str,
     element: String,
     text: &str,
     submit: bool,
-) -> Result<String> {
+) -> Result<()> {
     call_tool(
         peer,
         "browser_type",
         &TypeArgs {
-            target: target.to_owned(),
+            target: ref_selector(reference),
             element,
             text: text.to_owned(),
             submit,
         },
     )
     .await
+    .map(|_| ())
 }
 
-pub async fn back(peer: &Peer<RoleClient>) -> Result<String> {
-    call_tool(peer, "browser_navigate_back", &EmptyArgs {}).await
+pub async fn back(peer: &Peer<RoleClient>) -> Result<()> {
+    call_tool(peer, "browser_navigate_back", &EmptyArgs {})
+        .await
+        .map(|_| ())
+}
+
+pub async fn scroll(peer: &Peer<RoleClient>) -> Result<()> {
+    call_tool(
+        peer,
+        "browser_evaluate",
+        &EvaluateArgs {
+            function:
+                "() => { window.scrollBy(0, Math.round(window.innerHeight * 0.8)); return true; }"
+                    .to_owned(),
+        },
+    )
+    .await
+    .map(|_| ())
 }

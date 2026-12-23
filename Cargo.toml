@@ -1,6 +1,6 @@
 [package]
 name = "decision-mcp"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 rust-version = "1.88"
 description = "MCP 2026-07-28 decision-model server with Playwright-driven browsing"

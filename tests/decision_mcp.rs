@@ -38,30 +38,21 @@ if [ -n "${FAKE_BROWSER_PID:-}" ]; then
   echo $$ > "$FAKE_BROWSER_PID"
 fi
 
-snapshot() {
+extract_dom() {
   state="$(cat "$state_file")"
-  if [ "$state" = "huge" ]; then
-    printf '### Page\n- Page URL: http://example.test/hotels\n- Page Title: Hotels\n\n### Snapshot\n```yaml\n'
-    i=0
-    while [ "$i" -lt 200 ]; do
-      printf -- '- link "Header link %s" [ref=h%s] [cursor=pointer]:\n    - /url: https://example.test/tracking/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/%s\n' "$i" "$i" "$i"
-      i=$((i + 1))
-    done
-    printf -- '- paragraph: Hotel results for Dubai: Palm Oasis at $189 per night is the cheapest.\n```\n'
-  elif [ "$state" = "welcome" ]; then
-    printf '### Page\n- Page URL: http://example.test/welcome\n- Page Title: Welcome\n\n### Snapshot\n```yaml\n- heading "Welcome" [level=1]\n```\n'
-  else
-    printf '### Page\n- Page URL: http://example.test/\n- Page Title: Home\n\n### Snapshot\n```yaml\n- heading "Shop [ref=zz] home" [level=1]\n- generic [ref=e0]:\n  - button "Sign in" [ref=e1]\n  - textbox "Email" [ref=e2]\n```\n'
-  fi
-}
-
-wrapper() {
-  state="$(cat "$state_file")"
-  if [ "$state" = "welcome" ]; then
-    printf '### Page\n- Page URL: http://example.test/welcome\n- Page Title: Welcome\n- [Snapshot](out/page-2.yml)\n'
-  else
-    printf '### Page\n- Page URL: http://example.test/\n- Page Title: Home\n- [Snapshot](out/page-1.yml)\n'
-  fi
+  case "$state" in
+    huge)
+      padding=$(head -c 12000 /dev/zero | tr '\0' 'a')
+      jq -n --arg text "Header ${padding} Hotel results for Dubai: Palm Oasis at \$189 per night is the cheapest." \
+        '{url:"http://example.test/hotels", title:"Hotels", text:$text, candidates:[]}'
+      ;;
+    welcome)
+      jq -n '{url:"http://example.test/welcome", title:"Welcome", text:"Welcome\nYou are signed in.", candidates:[]}'
+      ;;
+    *)
+      jq -n '{url:"http://example.test/", title:"Home", text:"Sign in to continue.", candidates:[{ref:"d1", role:"button", label:"Sign in"},{ref:"d2", role:"textbox", label:"Email"}]}'
+      ;;
+  esac
 }
 
 while IFS= read -r line; do
@@ -79,7 +70,7 @@ while IFS= read -r line; do
     notifications/cancelled)
       ;;
     tools/list)
-      printf '{"jsonrpc":"2.0","id":%s,"result":{"tools":[{"name":"browser_snapshot","description":"snapshot","inputSchema":{"type":"object"}},{"name":"browser_navigate","description":"navigate","inputSchema":{"type":"object"}},{"name":"browser_click","description":"click","inputSchema":{"type":"object"}},{"name":"browser_type","description":"type","inputSchema":{"type":"object"}},{"name":"browser_navigate_back","description":"back","inputSchema":{"type":"object"}}]}}\n' "$id"
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"tools":[{"name":"browser_evaluate","description":"evaluate","inputSchema":{"type":"object"}},{"name":"browser_navigate","description":"navigate","inputSchema":{"type":"object"}},{"name":"browser_click","description":"click","inputSchema":{"type":"object"}},{"name":"browser_type","description":"type","inputSchema":{"type":"object"}},{"name":"browser_navigate_back","description":"back","inputSchema":{"type":"object"}}]}}\n' "$id"
       ;;
     tools/call)
       name=$(printf '%s' "$line" | jq -r '.params.name // empty')
@@ -88,14 +79,16 @@ while IFS= read -r line; do
         browser_navigate)
           url=$(printf '%s' "$line" | jq -r '.params.arguments.url // empty')
           if [ "$url" = "http://example.test/" ]; then printf 'home\n' > "$state_file"; fi
-          text="$(wrapper | jq -Rs .)"
+          text="$(printf 'ok' | jq -Rs .)"
           ;;
         browser_click)
-          if [ "$target" = "e1" ]; then printf 'welcome\n' > "$state_file"; fi
-          text="$(wrapper | jq -Rs .)"
+          case "$target" in
+            *d1*) printf 'welcome\n' > "$state_file" ;;
+          esac
+          text="$(printf 'ok' | jq -Rs .)"
           ;;
         browser_navigate_back)
-          text="$(wrapper | jq -Rs .)"
+          text="$(printf 'ok' | jq -Rs .)"
           ;;
         browser_type)
           typed=$(printf '%s' "$line" | jq -r '.params.arguments.text // empty')
@@ -103,10 +96,18 @@ while IFS= read -r line; do
             printf '{"jsonrpc":"2.0","id":%s,"result":{"content":[{"type":"text","text":"boom failed"}],"isError":true}}\n' "$id"
             continue
           fi
-          text="$(printf '### Result\nTyped text\n' | jq -Rs .)"
+          text="$(printf 'ok' | jq -Rs .)"
           ;;
-        browser_snapshot)
-          text="$(snapshot | jq -Rs .)"
+        browser_evaluate)
+          function=$(printf '%s' "$line" | jq -r '.params.arguments.function // empty')
+          case "$function" in
+            *scrollBy*)
+              text="$(printf 'true' | jq -Rs .)"
+              ;;
+            *)
+              text="$(extract_dom | jq -Rs .)"
+              ;;
+          esac
           ;;
         *)
           printf '{"jsonrpc":"2.0","id":%s,"error":{"code":-32601,"message":"unknown tool %s"}}\n' "$id" "$name"
@@ -749,7 +750,7 @@ fn browse_drives_playwright_child_with_decision_model() {
                     "action": {
                         "type": "choice",
                         "choice": "done",
-                        "probabilities": {"done": 0.97, "click_e1": 0.03},
+                        "probabilities": {"done": 0.97, "click_d1": 0.03},
                         "confidence": 0.94
                     },
                     "goal": {"type": "noul", "noul": 0.96},
@@ -763,8 +764,8 @@ fn browse_drives_playwright_child_with_decision_model() {
                 "answers": {
                     "action": {
                         "type": "choice",
-                        "choice": "click_e1",
-                        "probabilities": {"click_e1": 0.95, "done": 0.05},
+                        "choice": "click_d1",
+                        "probabilities": {"click_d1": 0.95, "done": 0.05},
                         "confidence": 0.9
                     },
                     "goal": {"type": "noul", "noul": 0.1},
@@ -807,7 +808,7 @@ fn browse_drives_playwright_child_with_decision_model() {
     assert_eq!(payload["ok"], json!(true));
     let steps = payload["steps"].as_array().expect("steps array");
     assert_eq!(steps.len(), 2, "expected click then done: {steps:?}");
-    assert_eq!(steps[0]["action"], json!("click_e1"));
+    assert_eq!(steps[0]["action"], json!("click_d1"));
     assert_eq!(steps[1]["action"], json!("done"));
     assert_eq!(payload["usage"]["decision_calls"], json!(2));
     assert!(
@@ -833,7 +834,7 @@ fn browse_drives_playwright_child_with_decision_model() {
         .as_object()
         .expect("action criteria");
     assert!(
-        action_criteria.contains_key("click_e1"),
+        action_criteria.contains_key("click_d1"),
         "criteria: {action_criteria:?}"
     );
     assert!(
@@ -841,23 +842,15 @@ fn browse_drives_playwright_child_with_decision_model() {
         "criteria: {action_criteria:?}"
     );
     assert!(
-        !action_criteria.contains_key("click_e0"),
-        "generic wrapper must be filtered: {action_criteria:?}"
-    );
-    assert!(
-        !action_criteria.contains_key("click_zz"),
-        "text inside a label is not a ref: {action_criteria:?}"
-    );
-    assert!(
         action_criteria
             .keys()
-            .any(|key| key.starts_with("type_e2_")),
+            .any(|key| key.starts_with("type_d2_")),
         "typing options should be offered for the textbox: {action_criteria:?}"
     );
     assert!(
         action_criteria
             .keys()
-            .any(|key| key.starts_with("submit_e2_")),
+            .any(|key| key.starts_with("submit_d2_")),
         "type-and-submit options should be offered for the textbox: {action_criteria:?}"
     );
 
@@ -928,8 +921,8 @@ fn browse_records_failed_action_and_continues() {
                 "answers": {
                     "action": {
                         "type": "choice",
-                        "choice": "type_e2_0",
-                        "probabilities": {"type_e2_0": 1.0},
+                        "choice": "type_d2_0",
+                        "probabilities": {"type_d2_0": 1.0},
                         "confidence": 0.9
                     },
                     "goal": {"type": "noul", "noul": 0.1},
@@ -987,7 +980,7 @@ fn browse_records_failed_action_and_continues() {
     assert_eq!(payload["ok"], json!(true));
     let steps = payload["steps"].as_array().expect("steps array");
     assert_eq!(steps.len(), 2, "failed action should continue: {steps:?}");
-    assert_eq!(steps[0]["action"], json!("type_e2_0"));
+    assert_eq!(steps[0]["action"], json!("type_d2_0"));
     assert!(
         steps[0]["outcome"]
             .as_str()
@@ -1018,10 +1011,6 @@ fn browse_state_compacts_and_keeps_deep_page_content() {
             rendered.contains("Palm Oasis"),
             "state must include content beyond the old 8k prefix ({} chars)",
             rendered.len()
-        );
-        assert!(
-            !rendered.contains("/url:"),
-            "compacted page text must drop raw /url lines"
         );
         json!({
             "model": "jev-latest",

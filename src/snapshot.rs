@@ -1,34 +1,18 @@
-//! Parse Playwright MCP accessibility snapshots into useful candidates.
+//! Structured page state extracted from the DOM.
 
+use anyhow::{Context, Result};
+use serde::Deserialize;
 use std::cmp::Reverse;
+use std::collections::BTreeSet;
 
 const MAX_CANDIDATES: usize = 80;
 
-/// ARIA roles a browser agent can usefully act on.
-const INTERACTIVE_ROLES: &[&str] = &[
-    "button",
-    "link",
-    "textbox",
-    "searchbox",
-    "checkbox",
-    "radio",
-    "combobox",
-    "listbox",
-    "option",
-    "menuitem",
-    "menuitemcheckbox",
-    "menuitemradio",
-    "tab",
-    "switch",
-    "slider",
-    "spinbutton",
-    "treeitem",
-];
-
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct Candidate {
+    #[serde(rename = "ref")]
     pub reference: String,
     pub role: String,
+    #[serde(default)]
     pub label: String,
 }
 
@@ -50,9 +34,55 @@ pub struct Snapshot {
     pub text: String,
 }
 
+#[derive(Debug, Deserialize)]
+struct RawSnapshot {
+    #[serde(default)]
+    url: String,
+    #[serde(default)]
+    title: String,
+    #[serde(default)]
+    text: String,
+    #[serde(default)]
+    candidates: Vec<Candidate>,
+}
+
 impl Snapshot {
-    /// Rank candidates by goal-token overlap first, preserving snapshot order
-    /// among equal scores.
+    /// Parse the JSON object returned by the in-page DOM extractor.
+    /// Playwright wraps `browser_evaluate` output in markdown sections, so
+    /// fall back to parsing the first JSON value after the opening brace.
+    pub fn from_dom_json(text: &str) -> Result<Self> {
+        let trimmed = text.trim();
+        let raw = if let Ok(raw) = serde_json::from_str::<RawSnapshot>(trimmed) {
+            raw
+        } else {
+            let start = trimmed
+                .find('{')
+                .context("DOM extraction result did not contain JSON")?;
+            let slice = trimmed
+                .get(start..)
+                .context("DOM extraction JSON start was invalid")?;
+            let mut deserializer = serde_json::Deserializer::from_str(slice);
+            RawSnapshot::deserialize(&mut deserializer)
+                .context("DOM extraction result was not valid JSON")?
+        };
+        let mut seen = BTreeSet::new();
+        let candidates = raw
+            .candidates
+            .into_iter()
+            .filter_map(normalize)
+            .filter(|candidate| seen.insert(candidate.reference.clone()))
+            .take(MAX_CANDIDATES)
+            .collect();
+        Ok(Self {
+            url: Some(raw.url).filter(|url| !url.trim().is_empty()),
+            title: Some(raw.title).filter(|title| !title.trim().is_empty()),
+            candidates,
+            text: raw.text,
+        })
+    }
+
+    /// Rank candidates by goal-token overlap first, preserving DOM order among
+    /// equal scores.
     pub fn rank_for(&mut self, goal: &str) {
         let tokens: Vec<String> = goal
             .to_lowercase()
@@ -74,144 +104,26 @@ impl Snapshot {
     }
 }
 
-pub fn parse(text: &str) -> Snapshot {
-    let mut url = None;
-    let mut title = None;
-    let mut candidates: Vec<Candidate> = Vec::new();
-    for raw in text.lines() {
-        let line = raw.trim();
-        if let Some(value) = line.strip_prefix("- Page URL:") {
-            url = Some(value.trim().to_owned());
-            continue;
-        }
-        if let Some(value) = line.strip_prefix("- Page Title:") {
-            title = Some(value.trim().to_owned());
-            continue;
-        }
-        if line.contains("[disabled]") || line.contains("[aria-disabled]") {
-            continue;
-        }
-        let Some(reference) = extract_ref(line) else {
-            continue;
-        };
-        if candidates.len() >= MAX_CANDIDATES
-            || candidates
-                .iter()
-                .any(|candidate| candidate.reference == reference)
-        {
-            continue;
-        }
-        let Some(prefix) = line.find("[ref=").and_then(|index| line.get(..index)) else {
-            continue;
-        };
-        let cleaned = prefix.trim().trim_start_matches('-').trim();
-        let (role, label) = match cleaned.split_once(char::is_whitespace) {
-            Some((role, rest)) => (role.to_ascii_lowercase(), rest.trim().to_owned()),
-            None => (cleaned.to_ascii_lowercase(), String::new()),
-        };
-        if !INTERACTIVE_ROLES.contains(&role.as_str()) {
-            continue;
-        }
-        candidates.push(Candidate {
-            reference,
-            role,
-            label,
-        });
-    }
-    Snapshot {
-        url,
-        title,
-        candidates,
-        text: text.to_owned(),
-    }
-}
-
-/// Extract `[ref=...]` only outside quoted labels, so text in a label can
-/// never spoof a click target.
-fn extract_ref(line: &str) -> Option<String> {
-    let outside = strip_quoted(line);
-    let start = outside.find("[ref=")? + "[ref=".len();
-    let rest = outside.get(start..)?;
-    let end = rest.find(']')?;
-    let reference = rest.get(..end)?.trim();
-    if reference.is_empty() {
-        return None;
-    }
-    if !reference
-        .chars()
-        .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+fn normalize(mut candidate: Candidate) -> Option<Candidate> {
+    candidate.reference = candidate.reference.trim().to_owned();
+    candidate.role = candidate.role.trim().to_ascii_lowercase();
+    candidate.label = candidate
+        .label
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    let label_chars: String = candidate.label.chars().take(120).collect();
+    candidate.label = label_chars;
+    if candidate.reference.is_empty()
+        || candidate.role.is_empty()
+        || !candidate
+            .reference
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
     {
         return None;
     }
-    Some(reference.to_owned())
-}
-
-fn strip_quoted(line: &str) -> String {
-    let mut outside = String::with_capacity(line.len());
-    let mut quoted = false;
-    let mut escaped = false;
-    for ch in line.chars() {
-        if quoted {
-            if escaped {
-                escaped = false;
-            } else if ch == '\\' {
-                escaped = true;
-            } else if ch == '"' {
-                quoted = false;
-                outside.push(' ');
-            }
-        } else if ch == '"' {
-            quoted = true;
-        } else {
-            outside.push(ch);
-        }
-    }
-    outside
-}
-
-/// Compact an accessibility snapshot into readable page text: drop raw URL
-/// lines, YAML fences, protocol markers, and bracket attributes (refs, boxes,
-/// cursor, levels) that are already represented by the candidate list.
-pub fn compact_text(text: &str) -> String {
-    let mut lines = Vec::new();
-    for raw in text.lines() {
-        let line = raw.trim();
-        if line.is_empty()
-            || line.starts_with("```")
-            || line.starts_with("### ")
-            || line.starts_with("- Page URL:")
-            || line.starts_with("- Page Title:")
-            || line.starts_with("- /url:")
-            || line.starts_with("/url:")
-        {
-            continue;
-        }
-        let cleaned = strip_brackets(line);
-        let cleaned = cleaned.trim().trim_start_matches('-').trim();
-        if cleaned.is_empty() {
-            continue;
-        }
-        let bare = cleaned.trim_end_matches(':').trim();
-        if matches!(bare, "generic" | "none" | "presentation" | "group") {
-            continue;
-        }
-        lines.push(cleaned.to_owned());
-    }
-    lines.join("\n")
-}
-
-fn strip_brackets(line: &str) -> String {
-    let mut out = String::with_capacity(line.len());
-    let mut depth = 0_usize;
-    for ch in line.chars() {
-        match ch {
-            '[' => depth += 1,
-            ']' => depth = depth.saturating_sub(1),
-            _ if depth == 0 => out.push(ch),
-            _ => {}
-        }
-    }
-    out
+    Some(candidate)
 }
 
 pub fn truncate(text: &str, max_chars: usize) -> String {
@@ -223,14 +135,27 @@ pub fn truncate(text: &str, max_chars: usize) -> String {
     truncated
 }
 
-pub fn page_state_text(text: &str, max_chars: usize) -> String {
-    truncate(&compact_text(text), max_chars)
-}
-
 pub fn is_text_input(role: &str) -> bool {
     let role = role.to_ascii_lowercase();
-    role.contains("textbox")
-        || role.contains("searchbox")
-        || role.contains("combobox")
-        || role == "text"
+    role.contains("textbox") || role.contains("searchbox") || role.contains("combobox")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_dom_json_from_playwright_section_wrapper() {
+        let wrapped = "### Result\n{\n  \"url\": \"https://example.test/\",\n  \"title\": \"Home\",\n  \"text\": \"Hello\",\n  \"candidates\": [{\"ref\": \"d1\", \"role\": \"button\", \"label\": \"Sign in\"}]\n}\n### Ran Playwright code\n```js\nawait page.evaluate(`() => { return {a: 1}; }`);\n```";
+        let snapshot = Snapshot::from_dom_json(wrapped).expect("parse wrapped result");
+        assert_eq!(snapshot.url.as_deref(), Some("https://example.test/"));
+        assert_eq!(snapshot.candidates.len(), 1);
+        assert_eq!(
+            snapshot
+                .candidates
+                .first()
+                .map(|candidate| candidate.reference.as_str()),
+            Some("d1")
+        );
+    }
 }

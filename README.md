@@ -25,8 +25,11 @@ clients get typed schemas (`$defs/Question`, `$defs/Answer`, output schemas).
 
 `browse` spawns a legacy Playwright MCP child process (`--playwright`), keeps
 it alive for the server process, and calls `browser_navigate`,
-`browser_snapshot`, `browser_click`, `browser_type`, and `browser_navigate_back`.
-Each loop step asks the configured decision model one batched call:
+`browser_evaluate`, `browser_click`, `browser_type`, and
+`browser_navigate_back`. Each step extracts page state from the DOM with one
+`page.evaluate`: viewport/modal visible text plus a priority-ordered list of
+interactive elements (in-viewport content first) with stable `data-dm-ref`
+selectors, capped at 80 candidates and sized to `--context-tokens`.
 
 - `action` (choice): `click_<ref>`, `type_<ref>_<index>`, `back`, or `done`
 - `goal` (noul): task fully achieved?
