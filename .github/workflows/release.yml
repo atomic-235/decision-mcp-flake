@@ -11,6 +11,7 @@ on:
       - flake.nix
       - package.nix
       - static.nix
+      - tsconfig.json
       - .github/workflows/release.yml
   workflow_dispatch:
     inputs:
@@ -34,7 +35,7 @@ jobs:
       - uses: cachix/install-nix-action@448cde739abec1eaf0646249e3d25bb8d9bc7702 # v31
 
       - name: Rust lint and test
-        run: nix develop --command bash -c 'cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test --locked'
+        run: nix develop --command bash -c 'tsc -p tsconfig.json && git diff --exit-code -- src/extract.js && cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test --locked'
 
       - name: Read version from Cargo.toml
         id: version

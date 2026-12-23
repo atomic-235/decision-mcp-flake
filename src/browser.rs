@@ -132,14 +132,8 @@ pub async fn navigate(peer: &Peer<RoleClient>, url: &str) -> Result<()> {
 }
 
 pub async fn extract(peer: &Peer<RoleClient>) -> Result<Snapshot> {
-    let text = call_tool(
-        peer,
-        "browser_evaluate",
-        &EvaluateArgs {
-            function: EXTRACT_SCRIPT.to_owned(),
-        },
-    )
-    .await?;
+    let function = format!("() => {{ {EXTRACT_SCRIPT} return extract(); }}");
+    let text = call_tool(peer, "browser_evaluate", &EvaluateArgs { function }).await?;
     Snapshot::from_dom_json(&text)
 }
 
